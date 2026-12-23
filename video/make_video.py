@@ -313,6 +313,7 @@ class Stage:
         pl.camera_position = [qt.rotate(turn, eye), qt.rotate(turn, focus),
                               qt.rotate(turn, up)]
         pl.camera.clipping_range = (.3, 3000)
+        pl.render()                           # screenshot() alone reuses the old one
         return pl.screenshot(return_img=True), numbers
 
 

@@ -46,7 +46,7 @@ def storyboard(fmt):
         return [
             dict(hook, title="Can you dock at 68 rpm?", say=[
                 "This station spins at 68 rpm. Can a tug dock with it?"]),
-            dict(sync, title="Match the spin", start=36, say=[
+            dict(sync, title="Match the spin", start=70, say=[
                 "First, the tug spins up until both turn together."]),
             dict(delay, title="Beat the delay", switch=1, say=[
                 "But the camera is 50 ms late. That is an error of 20 degrees.",
@@ -74,11 +74,11 @@ def storyboard(fmt):
             ("CREW", "?", "Can people survive the rotation?", RED, 2),
             ("PROPELLANT", "?", "Is there enough on board?", GOLD, 3),
             ("STRUCTURE", "?", "Will the docking port hold?", TEAL, 4)], say=[
-            "Is it possible? That is really four questions.",
+            "That is really four questions.",
             "Can the autopilot do it?", "Can the crew survive it?",
             "Is there enough propellant?", "And will the port hold?"]),
         dict(view="wobble", title="Problem 1: the wobble",
-             eye=[(5, -7, 17), (.45, -.7, 7.3)], focus=(0, 0, 6), tall=1.4,
+             eye=[(5, -7, 17), (.6, -.9, 7.6)], focus=(0, 0, 6), tall=1.4,
              say=["A perfect spin would be easy. The real problem is the wobble.",
                   "If the spin axis is off by just one degree, the docking port "
                   "moves on a circle ten centimeters wide.",
