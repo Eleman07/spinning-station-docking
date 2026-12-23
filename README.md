@@ -53,7 +53,7 @@ python docking_view3d.py --chase
 
 Phases 3 to 5 take from one to about ten minutes on a 24-thread computer.
 `python report/build.py` rebuilds the report and `python video/make_video.py
-full` renders the video (Windows only, because it uses a system voice).
+full` renders the video (Windows only, because it uses system fonts).
 
 The station and the tug are original designs. This is a study of an invented
 scenario, not flight software.

@@ -1,11 +1,10 @@
-"""Render the explainer videos from the simulation (Windows, for the voice).
+"""Render the explainer videos from the simulation (Windows, for the fonts).
   python video/make_video.py full       1920x1080, YouTube
   python video/make_video.py short      1080x1920, YouTube Short
 Run gnc/phase5_verdict.py first: the numbers come from its results."""
 import json
 import subprocess
 import sys
-import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import numpy as np
@@ -14,9 +13,9 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "gnc")]
 BUILD = HERE / "build"
 BUILD.mkdir(exist_ok=True)
-FPS, RATE = 60, 48000
+FPS = 60
 SIZE = {"full": (1920, 1080), "short": (1080, 1920)}
-PAUSE, TAIL = 0.35, 0.7                      # after sentences and scenes [s]
+PAUSE, TAIL = 0.35, 0.7                      # after captions and scenes [s]
 INK, DIM = (240, 244, 248), (150, 165, 180)
 TEAL, RED, GOLD, BACK = (89, 227, 208), (255, 99, 92), (255, 200, 110), (8, 12, 20)
 
@@ -36,75 +35,18 @@ def record(name):
                                         "lateral", "angle", "spin", "phase")})
 
 
-def speak(fmt, scenes):
-    """One WAV per sentence with the Windows voice."""
-    import re
-    jobs = []
-    for i, scene in enumerate(scenes):
-        for j, text in enumerate(scene["say"]):
-            for a, b in (("rpm", "r p m"), ("kN", "kilonewtons"),
-                         ("50 ms", "50 milliseconds"), ("MPC", "M P C"),
-                         ("LQR", "L Q R"), ("%", " percent")):
-                text = text.replace(a, b)
-            text = re.sub(r"(\d) g\b", r"\1 gee", text)
-            jobs.append((str(BUILD / f"{fmt}_{i}_{j}.wav"), text))
-    listing = BUILD / f"{fmt}_say.json"
-    listing.write_text(json.dumps(jobs), encoding="utf8")
-    script = f"""
-Add-Type -AssemblyName System.Speech
-$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$s.SelectVoice('Microsoft Zira Desktop'); $s.Rate = 1
-foreach ($j in (Get-Content -Raw -Encoding UTF8 '{listing}' | ConvertFrom-Json)) {{
-  $s.SetOutputToWaveFile($j[0]); $s.Speak($j[1]) }}
-$s.Dispose()"""
-    subprocess.run(["powershell", "-NoProfile", "-Command", script], check=True)
-
-
-def load_wav(path):
-    with wave.open(str(path)) as w:
-        x = np.frombuffer(w.readframes(w.getnframes()), np.int16) / 32768
-        t = np.arange(int(len(x) / w.getframerate() * RATE)) / RATE
-        return np.interp(t, np.arange(len(x)) / w.getframerate(), x)
-
-
 def timeline(fmt, scenes):
-    """Start and end of every sentence, and the length of every scene."""
-    for i, s in enumerate(scenes):
+    """Start and end of every caption, and the length of every scene.
+    timing.json holds the tuned durations; new texts use a reading speed."""
+    saved = json.loads((HERE / "timing.json").read_text(encoding="utf8"))
+    for s in scenes:
         t, s["times"] = 0.3, []
-        for j in range(len(s["say"])):
-            d = len(load_wav(BUILD / f"{fmt}_{i}_{j}.wav")) / RATE
+        for text in s["say"]:
+            d = saved.get(text, 1.2 + len(text) / 16)
             s["times"].append((t, t + d))
             t += d + PAUSE
         s["length"] = round((t + TAIL + s.get("hold", 0)) * FPS) / FPS
     return scenes
-
-
-def soundtrack(fmt, scenes):
-    total = sum(s["length"] for s in scenes)
-    t = np.arange(int(total * RATE)) / RATE
-    voice, start = np.zeros(len(t)), 0.0
-    for i, s in enumerate(scenes):
-        for j, (a, _) in enumerate(s["times"]):
-            x = load_wav(BUILD / f"{fmt}_{i}_{j}.wav")
-            k = int((start + a) * RATE)
-            voice[k:k + len(x)] += x[:len(voice) - k]
-        start += s["length"]
-    # original background: slow synthetic chords
-    pad = np.zeros(len(t))
-    chords = [(110, 164.81, 220, 261.63), (87.31, 130.81, 174.61, 261.63),
-              (98, 146.83, 196, 293.66), (82.41, 123.47, 164.81, 246.94)]
-    for c, notes in enumerate(chords):
-        phase = (t / 8 - c) % 4
-        env = np.clip(phase, 0, 1) * np.clip(2 - phase, 0, 1)
-        env = env**2 * (3 - 2 * env)
-        for f in notes:
-            pad += env * (np.sin(2 * np.pi * f * t)
-                          + .5 * np.sin(2 * np.pi * f * 1.004 * t))
-    fade = np.clip(t / 2, 0, 1) * np.clip((total - t) / 2.5, 0, 1)
-    mix = 0.85 * voice / np.abs(voice).max() + 0.075 * fade * pad / np.abs(pad).max()
-    with wave.open(str(BUILD / f"{fmt}.wav"), "wb") as w:
-        w.setparams((1, 2, RATE, 0, "NONE", ""))
-        w.writeframes((np.clip(mix, -1, 1) * 32767).astype(np.int16).tobytes())
 
 
 # ------------------------------------------------------------------- pictures
@@ -324,7 +266,7 @@ def ease(x):
 
 
 def draw_cards(fmt, scene, t):
-    """Cards that appear with the sentence they belong to."""
+    """Cards that appear with the caption they belong to."""
     from PIL import Image, ImageDraw
     W, H = SIZE[fmt]
     im = Image.new("RGB", (W, H), BACK)
@@ -441,16 +383,16 @@ def render(fmt, i, only=None):
 
 
 def prepare(fmt):
+    from music import compose
     from storyboard import storyboard
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(lambda n: subprocess.run(
             [sys.executable, __file__, "record", n], check=True),
             ("camera", "nopredict")))
     scenes = storyboard(fmt)
-    speak(fmt, scenes)
     timeline(fmt, scenes)
     (BUILD / f"{fmt}.json").write_text(json.dumps(scenes), encoding="utf8")
-    soundtrack(fmt, scenes)
+    compose(sum(s["length"] for s in scenes), BUILD / f"{fmt}.wav")
     print(fmt, "length", round(sum(s["length"] for s in scenes), 1), "s")
     return scenes
 
@@ -471,7 +413,7 @@ def main(fmt, preview=False):
     out = HERE / f"spinning_station_docking_{fmt}.mp4"
     subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-f", "concat",
                     "-i", str(listing), "-i", str(BUILD / f"{fmt}.wav"),
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
                     "-movflags", "+faststart", "-shortest", str(out)],
                    check=True)
     print("written", out)
