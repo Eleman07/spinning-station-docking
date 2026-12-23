@@ -1,0 +1,45 @@
+lefferts:
+  type: article
+  title: Kalman Filtering for Spacecraft Attitude Estimation
+  author: ["Lefferts, E. J.", "Markley, F. L.", "Shuster, M. D."]
+  date: 1982
+  page-range: 417-429
+  parent: {type: periodical, title: "Journal of Guidance, Control, and Dynamics", volume: 5, issue: 5}
+bryson:
+  type: book
+  title: "Applied Optimal Control: Optimization, Estimation, and Control"
+  author: ["Bryson, A. E.", "Ho, Y.-C."]
+  date: 1975
+  publisher: Hemisphere
+osqp:
+  type: article
+  title: "OSQP: An Operator Splitting Solver for Quadratic Programs"
+  author: ["Stellato, B.", "Banjac, G.", "Goulart, P.", "Bemporad, A.", "Boyd, S."]
+  date: 2020
+  page-range: 637-672
+  parent: {type: periodical, title: Mathematical Programming Computation, volume: 12, issue: 4}
+idss:
+  type: report
+  title: "International Docking System Standard (IDSS) Interface Definition Document (IDD), Revision F"
+  author: International Docking Standard Partners
+  date: 2022-07
+  url: https://ntrs.nasa.gov/citations/20220011643
+nasa:
+  type: report
+  title: "Artemis Sustained Translational Acceleration Limits: Human Tolerance Evidence from Apollo to International Space Station, NASA/TM-20205008196"
+  author: ["Pattarini, J. M.", "Somers, J. T.", "Charvat, J.", "Petersen, D.", "Newby, N.", "Greenhalgh, P. C.", "Stenger, M. B.", "Lee, S. M. C."]
+  date: 2020-11
+  url: https://www.nasa.gov/wp-content/uploads/2023/03/tm-20205008196.pdf
+markley:
+  type: book
+  title: Fundamentals of Spacecraft Attitude Determination and Control
+  author: ["Markley, F. L.", "Crassidis, J. L."]
+  date: 2014
+  publisher: Springer
+wie:
+  type: book
+  title: Space Vehicle Dynamics and Control
+  author: "Wie, B."
+  date: 2008
+  edition: 2
+  publisher: AIAA

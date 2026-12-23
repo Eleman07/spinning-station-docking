@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+*.mp4
+*.wav
+gnc/results/*.npz
+!gnc/results/phase5.npz
+video/build/

@@ -1,0 +1,8 @@
+numpy>=2.2
+scipy
+matplotlib
+pyvista
+osqp
+imageio
+imageio-ffmpeg
+typst
