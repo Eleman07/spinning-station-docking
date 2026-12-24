@@ -297,7 +297,7 @@ class Titles:
             lines = [" ".join(w[:h]), " ".join(w[h:])]
         while max(width(s, size, "SemiBold", .32) for s in lines) > self.W - 100:
             size -= 4
-        y = (820 if self.tall else self.H / 2 - size * .75)
+        y = (400 if self.tall else self.H / 2 - size * .75)      # dark sky
         for s in lines:
             L.text(s, self.W / 2, y, size, WHITE, a, "SemiBold", track, "center",
                    blur=9 * (1 - ease(dt / .7)))

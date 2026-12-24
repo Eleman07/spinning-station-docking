@@ -161,8 +161,8 @@ def full(n):
         shot(4, [(105, -150, 30), (150, -205, 44)], [(0, 0, 27), (0, 0, 36)],
              lens=38, at=172, sun=LOW_SUN, fade_out=1.6, text=[
                  ("title", 0, 8, "POSSIBLE. BUT ONLY JUST.", ""),
-                 ("title", 8, 16, "CODE AND REPORT",
-                  "github.com/Eleman07/spinning-station-docking")]),
+                 ("title", 8, 16, "PORTFOLIO",
+                  "https://em-magno-portfolio.pages.dev/it/")]),
     ]
 
 
@@ -207,5 +207,6 @@ def short(n):
         shot(3.5, [(74, -90, 56), (104, -128, 70)], [(0, 0, 4), (0, 0, 4)], lens=34,
              at=172, sun=SUN, fade_out=.9, text=[
                  ("number", 0, 7, 99, 0, "TONS", "of propellant to stop it"),
-                 ("title", 8, 14, "ONLY JUST POSSIBLE", "full video on the channel")]),
+                 ("title", 8, 14, "ONLY JUST POSSIBLE",
+                  "https://em-magno-portfolio.pages.dev/it/")]),
     ]
