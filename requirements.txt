@@ -6,3 +6,5 @@ osqp
 imageio
 imageio-ffmpeg
 typst
+pillow
+opencv-python-headless

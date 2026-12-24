@@ -1,8 +1,14 @@
-"""Render the explainer videos from the simulation (Windows, for the fonts).
-  python video/make_video.py full       1920x1080, YouTube
-  python video/make_video.py short      1080x1920, YouTube Short
-Run gnc/phase5_verdict.py first: the numbers come from its results."""
+"""Cinematic films of the simulated docking, 60 frames per second.
+  python video/make_video.py full            1920x1080, YouTube
+  python video/make_video.py short           1080x1920, YouTube Short
+  python video/make_video.py full --stills   two pictures per shot
+  python video/make_video.py full --keep     reuse the shots already rendered
+  python video/make_video.py full --music FILE   your music, not the generated one
+Needs Blender 5 or newer and an NVIDIA GPU. If Blender is not found, set the
+BLENDER variable to its path. Run gnc/phase5_verdict.py first."""
 import json
+import os
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -13,417 +19,323 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "gnc")]
 BUILD = HERE / "build"
 BUILD.mkdir(exist_ok=True)
-FPS = 60
-SIZE = {"full": (1920, 1080), "short": (1080, 1920)}
-PAUSE, TAIL = 0.35, 0.7                      # after captions and scenes [s]
-INK, DIM = (240, 244, 248), (150, 165, 180)
-TEAL, RED, GOLD, BACK = (89, 227, 208), (255, 99, 92), (255, 200, 110), (8, 12, 20)
+FPS, BEAT = 60, 0.625
+PARALLEL = 3                                 # shots rendered at once
+SIZE = {"full": (1920, 804), "short": (1080, 1920)}       # rendered picture
+CANVAS = {"full": (1920, 1080), "short": (1080, 1920)}    # with black bars
 
 
-# ---------------------------------------------------------------- preparation
-def record(name):
-    """Simulate one docking and keep only what the pictures need."""
-    from docking_sim import nominal, simulate
-    file = BUILD / f"{name}.npz"
-    if file.exists():
-        return
-    r = simulate(nominal(tilt=np.radians(0.05), ecc=0.005), record=True,
-                 predict=name == "camera")
-    L = r["log"]
-    np.savez(file, contact=r["time"][0], t=L["t"],
-             **{k: L[k][:, 0] for k in ("p", "q", "q_station", "gap",
-                                        "lateral", "angle", "spin", "phase")})
+def blender():
+    found = os.environ.get("BLENDER") or shutil.which("blender")
+    if not found:
+        found = sorted(Path("C:/Program Files/Blender Foundation").glob(
+            "Blender */blender.exe"))[-1]
+    return str(found)
 
 
-def timeline(fmt, scenes):
-    """Start and end of every caption, and the length of every scene.
-    timing.json holds the tuned durations; new texts use a reading speed."""
-    saved = json.loads((HERE / "timing.json").read_text(encoding="utf8"))
-    for s in scenes:
-        t, s["times"] = 0.3, []
-        for text in s["say"]:
-            d = saved.get(text, 1.2 + len(text) / 16)
-            s["times"].append((t, t + d))
-            t += d + PAUSE
-        s["length"] = round((t + TAIL + s.get("hold", 0)) * FPS) / FPS
-    return scenes
-
-
-# ------------------------------------------------------------------- pictures
-def font(size, bold=False):
-    from PIL import ImageFont
-    return ImageFont.truetype("segoeuib.ttf" if bold else "segoeui.ttf", size)
-
-
-def wrap(draw, text, f, width):
-    lines, line = [], ""
-    for word in text.split():
-        if draw.textlength(line + " " + word, font=f) > width and line:
-            lines.append(line)
-            line = word
-        else:
-            line = (line + " " + word).strip()
-    return lines + [line]
-
-
-class Overlay:
-    """Title, captions and live numbers on top of the picture."""
-
-    def __init__(self, fmt, scene):
-        self.W, self.H = SIZE[fmt]
-        self.scene, self.tall = scene, fmt == "short"
-        self.cache = {}
-
-    def caption(self, text):
-        from PIL import Image, ImageDraw
-        if text not in self.cache:
-            f = font(54 if self.tall else 42, True)
-            im = Image.new("RGBA", (self.W, 330), (0, 0, 0, 0))
-            d = ImageDraw.Draw(im)
-            lines = wrap(d, text, f, self.W * (.84 if self.tall else .74))
-            step = f.size * 1.28
-            y = 330 - step * len(lines) - 14
-            w = max(d.textlength(s, font=f) for s in lines)
-            d.rounded_rectangle((self.W/2 - w/2 - 28, y - 10,
-                                 self.W/2 + w/2 + 28, 328), 18, (6, 9, 16, 205))
-            for s in lines:
-                d.text((self.W / 2, y), s, INK, font=f, anchor="ma")
-                y += step
-            self.cache[text] = im
-        return self.cache[text]
-
-    def apply(self, frame, t, numbers):
-        from PIL import Image, ImageDraw
-        im = Image.fromarray(frame) if isinstance(frame, np.ndarray) else frame
-        d = ImageDraw.Draw(im, "RGBA")
-        for text, (a, b) in zip(self.scene["say"], self.scene["times"]):
-            if a - .05 <= t < b + PAUSE - .05:
-                c = self.caption(text)
-                im.paste(c, (0, self.H - (760 if self.tall else 370)), c)
-        x, y = (70, 210) if self.tall else (70, 52)
-        title = self.scene.get("title")
-        if title:
-            f = font(74 if self.tall else 58, True)
-            for line in wrap(d, title, f, self.W - 2 * x):
-                d.text((x, y), line, INK, font=f)
-                y += f.size * 1.2
-            d.rectangle((x, y + 10, x + 110, y + 16), TEAL)
-            y += 44
-        if numbers:
-            step = 48 if self.tall else 40
-            d.rounded_rectangle((x - 22, y - 12, x + (640 if self.tall else 500),
-                                 y + step * len(numbers) + 10), 16, (6, 9, 16, 170))
-        for label, value, color in numbers:
-            d.text((x, y), label, DIM, font=font(34 if self.tall else 28))
-            d.text((x + (300 if self.tall else 250), y), value, color,
-                   font=font(34 if self.tall else 28, True))
-            y += 48 if self.tall else 40
-        fade = min(1, t / .3, (self.scene["length"] - t) / .3)
-        if fade < 1:
-            im = Image.blend(Image.new("RGB", im.size, BACK),
-                             im.convert("RGB"), max(fade, 0))
-        return np.asarray(im.convert("RGB"))
-
-
-class Stage:
-    """The 3D world. kind: replay of a recorded run, or the free wobble."""
-
-    def __init__(self, fmt, scene):
-        import pyvista as pv
-        import phase1_view3d as view
-        from shuttle_model import build_shuttle
-        from station_model import MATERIALS, box, build
-        view.VIDEO = True
-        self.s, self.fmt = scene, fmt
-        self.pose = view.pose
-        pl = self.pl = view.make_scene("video")
-        pl.window_size = SIZE[fmt]
-        pl.add_light(pv.Light(position=(60, -90, -70), color="#dfe8ff",
-                              intensity=1.5))
-        self.wheel = view.add_body(pl, build(), MATERIALS)
-        self.tug = []
-        if scene["view"] != "wobble":
-            self.tug = view.add_body(pl, build_shuttle(), MATERIALS)
-        if scene.get("arrows"):
-            def arrow(z, color):
-                m = box((0, 5.5, z), (.22, 7, .1)).merge(
-                    pv.Cone(center=(0, 9.7, z), direction=(0, 1, 0),
-                            height=1.4, radius=.5))
-                return pl.add_mesh(m, color=color, lighting=False)
-            self.wheel.append(arrow(6.0, "#59e3d0"))
-            self.tug.append(arrow(1.9, "#ff635c"))
-        self.log = {}
-
-    def data(self, name):
-        if name not in self.log:
-            self.log[name] = dict(np.load(BUILD / f"{name}.npz"))
-        return self.log[name]
-
-    def sample(self, name, t):
-        import quaternions as qt
-        L = self.data(name)
-        x = np.clip(t / .02, 0, len(L["t"]) - 1.001)
-        i, f = int(x), x % 1
-        out = {k: (1 - f) * L[k][i] + f * L[k][i + 1]
-               for k in ("p", "gap", "lateral", "angle", "spin")}
-        for k in ("q", "q_station"):
-            step = qt.to_rotvec(qt.multiply(qt.conjugate(L[k][i]), L[k][i + 1]))
-            out[k] = qt.multiply(L[k][i], qt.from_rotvec(f * step))
-        out["phase"] = int(L["phase"][i])
-        if out["phase"] == 5:                 # keep the values at contact
-            j = np.flatnonzero(L["phase"] == 5)[0] - 1
-            out["lateral"], out["angle"] = L["lateral"][j], L["angle"][j]
-        return out
-
-    def clock(self, t):
-        """Simulated time shown at video time t, and the recorded run."""
-        s = self.s
-        run = "camera"
-        if "switch" in s:                     # wrong autopilot, then right
-            run = "nopredict" if t < s["times"][s["switch"]][0] else "camera"
-        if "contact_at" in s:                 # contact when a sentence starts
-            a = s["times"][s["contact_at"]][0]
-            return run, float(self.data(run)["contact"]) + t - a
-        return run, s["start"] + t * s.get("speed", 1)
-
-    def frame(self, t):
-        import pyvista as pv
-        import quaternions as qt
-        s, pl = self.s, self.pl
-        u = t / s["length"]
-        numbers = []
-        if s["view"] == "wobble":
-            from guidance import Station
-            if not hasattr(self, "free"):
-                self.free = Station(np.radians(1.0))
-                path = np.array([qt.rotate(self.free.attitude(a)[0],
-                                           np.array([0, 0, 6.06]))
-                                 for a in np.linspace(0, .4414, 200)])
-                self.width = 99 * np.linalg.norm(
-                    path[:, None] - path[None], axis=2).max()
-                pl.add_mesh(pv.lines_from_points(path, close=True).tube(.006),
-                            color="#ff635c", lighting=False)
-                self.dot = pl.add_mesh(pv.Sphere(radius=.016), color="#ffc86e",
-                                       lighting=False)
-            q_station = self.free.attitude(t)[0]
-            tip = qt.rotate(q_station, np.array([0, 0, 6.06]))
-            self.dot.position = tip
-            numbers = [("Axis tilt", "1.0 deg", INK),
-                       ("Port circle", f"{self.width:.1f} cm wide", GOLD),
-                       ("Circle rate", "136 rpm", RED)]
-            up = np.array([0, 1.0, 0])
-        else:
-            run, now = self.clock(t)
-            x = self.sample(run, now)
-            q_station = x["q_station"]
-            M = self.pose(x["q"], x["p"])
-            for a in self.tug:
-                a.user_matrix = M
-            if s.get("hud") == "sync":
-                numbers = [("Tug spin", f"{x['spin']*9.5493:.1f} rpm", TEAL),
-                           ("Station spin", "68.0 rpm", INK),
-                           ("Video speed", f"{s['speed']}x", DIM)]
-            elif s.get("hud") == "angle":
-                bad = np.degrees(x["angle"]) > 2
-                numbers = [("Prediction", "OFF" if run == "nopredict" else "ON",
-                            RED if run == "nopredict" else TEAL),
-                           ("Angle error", f"{np.degrees(x['angle']):.1f} deg",
-                            RED if bad else TEAL), ("Limit", "2 deg", INK)]
-            elif s.get("hud") == "dock":
-                numbers = [("Gap", f"{max(x['gap'], 0):.2f} m", INK),
-                           ("Lateral error", f"{1000*x['lateral']:.1f} mm", TEAL),
-                           ("Angle error", f"{np.degrees(x['angle']):.2f} deg",
-                            TEAL),
-                           ("Spin", f"{x['spin']*9.5493:.1f} rpm", INK)]
-                if x["phase"] == 5:
-                    numbers.append(("Status", "DOCKED", GOLD))
-            up = np.array([0, 0, 1.0])
-        M = self.pose(q_station)
-        for a in self.wheel:
-            a.user_matrix = M
-
-        (e0, e1), focus = s["eye"], np.array(s["focus"], float)
-        w = u * u * (3 - 2 * u)
-        eye = (1 - w) * np.array(e0, float) + w * np.array(e1, float)
-        if self.fmt == "short":
-            eye = focus + (eye - focus) * s.get("tall", 1.5)
-        turn = np.array([1.0, 0, 0, 0])
-        if s.get("chase"):                    # camera turns with the station
-            ex = qt.rotate(q_station, np.array([1.0, 0, 0]))
-            a = np.arctan2(ex[1], ex[0])
-            turn = np.array([np.cos(a / 2), 0, 0, np.sin(a / 2)])
-        pl.camera_position = [qt.rotate(turn, eye), qt.rotate(turn, focus),
-                              qt.rotate(turn, up)]
-        pl.camera.clipping_range = (.3, 3000)
-        pl.render()                           # screenshot() alone reuses the old one
-        return pl.screenshot(return_img=True), numbers
-
-
-# ---------------------------------------------------------------------- cards
-def ease(x):
-    x = np.clip(x, 0, 1)
-    return x * x * (3 - 2 * x)
-
-
-def draw_cards(fmt, scene, t):
-    """Cards that appear with the caption they belong to."""
-    from PIL import Image, ImageDraw
-    W, H = SIZE[fmt]
-    im = Image.new("RGB", (W, H), BACK)
-    d = ImageDraw.Draw(im, "RGBA")
-    cards, tall = scene["cards"], fmt == "short"
-    cw, ch = (W - 140, 200) if tall else ((W - 180) // 2, 275)
-    for i, (head, value, note, color, when) in enumerate(cards):
-        a = ease((t - scene["times"][when][0]) / .4)
-        if a <= 0:
-            continue
-        x = 70 if tall else 70 + (i % 2) * (cw + 40)
-        y = 385 + i * (ch + 18) if tall else 185 + (i // 2) * (ch + 30)
-        if tall and len(cards) > 4:
-            raise ValueError("too many cards")
-        y += (1 - a) * 30
-        def fade(c):
-            return tuple(int(b + (k - b) * a) for k, b in zip(c, BACK))
-        d.rounded_rectangle((x, y, x + cw, y + ch), 22, fade((22, 31, 45)))
-        d.rounded_rectangle((x, y, x + 10, y + ch), 5, fade(color))
-        d.text((x + 40, y + 22), head, fade(DIM), font=font(34, True))
-        d.text((x + 40, y + 66), value, fade(color),
-               font=font(56 if tall else 62, True))
-        d.text((x + 40, y + ch - 66), note, fade(INK), font=font(32))
-    return im
-
-
-_charts = {}
-
-
-def draw_chart(fmt, scene, t):
-    """A results chart that is revealed from left to right."""
-    from PIL import Image
-    W, H = SIZE[fmt]
-    key = scene["chart"]
-    if key not in _charts:
-        import matplotlib
-        matplotlib.use("agg")
-        import matplotlib.pyplot as plt
-        from phase5_verdict import FILE, RPM_LIST, TILT_LIST
-        data = np.load(FILE)
-        x = RPM_LIST if key == "rpm" else TILT_LIST
-        y = 100 * data[key + "_success"].reshape(len(x), -1).mean(1)
-        cw, ch = (W - 100, 900) if fmt == "short" else (W - 160, 610)
-        pictures = []
-        for show in (False, True):
-            plt.rcParams.update({"font.size": 24 if fmt == "short" else 21,
-                                 "font.family": "Segoe UI"})
-            fig, ax = plt.subplots(figsize=(cw / 100, ch / 100), dpi=100)
-            fig.patch.set_facecolor(np.array(BACK) / 255)
-            ax.set_facecolor(np.array(BACK) / 255)
-            ax.tick_params(colors="#c8d2dc")
-            for sp in ax.spines.values():
-                sp.set_color("#3a4757")
-            ax.grid(color="#26313f")
-            ax.set(xlim=(x[0], x[-1]), ylim=(-4, 104))
-            ax.set_ylabel("Successful dockings [%]", color="#c8d2dc")
-            ax.set_xlabel("Station spin [rpm]" if key == "rpm" else
-                          "Tilt of the spin axis [deg]", color="#c8d2dc")
-            if show:
-                ax.plot(x, y, "o-", color="#59e3d0", lw=5, ms=13, clip_on=False)
-                if key == "rpm":
-                    ax.axvline(68, color="#ffc86e", ls="--", lw=3)
-                    ax.text(67, 8, "68 rpm", color="#ffc86e", ha="right")
-            fig.subplots_adjust(.13 if fmt == "short" else .07, .15, .97, .96)
-            fig.canvas.draw()
-            pictures.append(np.asarray(fig.canvas.buffer_rgba())[..., :3].copy())
-            plt.close(fig)
-        _charts[key] = pictures
-    base, full = _charts[key]
-    out = np.full((H, W, 3), BACK, np.uint8)
-    pic = base.copy()
-    k = int(pic.shape[1] * ease((t - .5) / 3.5))
-    pic[:, :k] = full[:, :k]
-    y0 = 380 if fmt == "short" else 150
-    x0 = (W - pic.shape[1]) // 2
-    out[y0:y0 + pic.shape[0], x0:x0 + pic.shape[1]] = pic
-    return Image.fromarray(out)
-
-
-# --------------------------------------------------------------------- output
 def ffmpeg():
     import imageio_ffmpeg
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def render(fmt, i, only=None):
-    """Render scene i to a silent file, or one picture at time `only`."""
-    scenes = json.loads((BUILD / f"{fmt}.json").read_text(encoding="utf8"))
-    scene = scenes[i]
-    over = Overlay(fmt, scene)
-    stage = Stage(fmt, scene) if "view" in scene else None
+def record(name):
+    """Simulate one docking and keep what the pictures need."""
+    from docking_sim import nominal, simulate
+    r = simulate(nominal(tilt=np.radians(0.05), ecc=0.005), record=True,
+                 predict=name == "camera")
+    L = r["log"]
+    np.savez(BUILD / f"run_{name}.npz", contact=r["time"][0], t=L["t"],
+             **{k: L[k][:, 0] for k in (
+                 "p", "q", "q_station", "gap", "lateral", "angle", "spin",
+                 "phase", "force", "torque")})
 
-    def picture(t):
-        if stage:
-            return over.apply(*(lambda a: (a[0], t, a[1]))(stage.frame(t)))
-        make = draw_cards if "cards" in scene else draw_chart
-        return over.apply(make(fmt, scene, t), t, [])
-    if only is not None:
-        from PIL import Image
-        Image.fromarray(picture(only * scene["length"])).save(
-            BUILD / f"{fmt}_{i}_{int(100*only):02d}.png")
-        return
-    W, H = SIZE[fmt]
-    pipe = subprocess.Popen(
-        [ffmpeg(), "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt",
-         "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v",
-         "libx264", "-preset", "fast", "-crf", "17", "-pix_fmt", "yuv420p",
-         "-threads", "4", str(BUILD / f"{fmt}_{i}.mp4")], stdin=subprocess.PIPE)
-    for k in range(round(scene["length"] * FPS)):
-        pipe.stdin.write(picture(k / FPS).tobytes())
-    pipe.stdin.close()
-    if pipe.wait():
-        raise RuntimeError("ffmpeg failed")
+
+def export_models():
+    from shuttle_model import build_shuttle
+    from station_model import build
+    data = {}
+    for prefix, meshes in (("station", build()), ("tug", build_shuttle())):
+        for name, m in meshes.items():
+            m = m.triangulate()
+            data[f"{prefix}|{name}|v"] = np.asarray(m.points, np.float32)
+            data[f"{prefix}|{name}|f"] = m.faces.reshape(-1, 4)[:, 1:]
+            data[f"{prefix}|{name}|n"] = np.asarray(m.point_normals, np.float32)
+    np.savez(BUILD / "models.npz", **data)
+
+
+# ------------------------------------------------------------------ animation
+def look_at(eye, focus, up):
+    from scipy.spatial.transform import Rotation
+    f = focus - eye
+    f /= np.linalg.norm(f, axis=1, keepdims=True)
+    r = np.cross(f, up)
+    r /= np.linalg.norm(r, axis=1, keepdims=True)
+    u = np.cross(r, f)
+    q = Rotation.from_matrix(np.stack([r, u, -f], axis=2)).as_quat()
+    return smooth_sign(np.roll(q, 1, axis=1))
+
+
+def smooth_sign(q):
+    flip = np.cumprod(np.r_[1, np.where((q[1:] * q[:-1]).sum(1) < 0, -1, 1)])
+    return q * flip[:, None]
+
+
+def sample(run, t):
+    """Interpolate a recorded run at the times t."""
+    import quaternions as qt
+    L = np.load(BUILD / f"run_{run}.npz")
+    L = {k: L[k] for k in L.files}
+    end = L["t"][-1] - .1                       # docked: keep turning afterwards
+    late = np.maximum(t - end, 0)
+    x = np.clip(np.minimum(t, end) / .02, 0, len(L["t"]) - 1.001)
+    i, f = x.astype(int), (x % 1)[:, None]
+    out = {}
+    for k in ("p", "force", "torque"):
+        out[k] = (1 - f) * L[k][i] + f * L[k][i + 1]
+    for k in ("gap", "lateral", "angle", "spin"):
+        out[k] = (1 - f[:, 0]) * L[k][i] + f[:, 0] * L[k][i + 1]
+    first = np.flatnonzero(L["phase"] == 5)
+    out["docked"] = L["phase"][i] == 5
+    if len(first):                              # keep the values at contact
+        for k in ("lateral", "angle"):
+            out[k][out["docked"]] = L[k][first[0] - 1]
+        out["force"][out["docked"]] = out["torque"][out["docked"]] = 0
+    for k in ("q", "q_station"):
+        a, b = L[k][i], L[k][i + 1]
+        out[k] = qt.multiply(a, qt.from_rotvec(f * qt.to_rotvec(
+            qt.multiply(qt.conjugate(a), b))))
+    if late.any():
+        spin = qt.from_axis_angle(np.array([0, 0, 1.0]), 68 * np.pi / 30 * late)
+        for k in ("q", "q_station"):
+            out[k] = qt.multiply(spin, out[k])
+        out["p"] = qt.rotate(spin, out["p"])
+    return out
+
+
+def plumes(force, torque):
+    """Share the simulated force and torque among the thruster blocks."""
+    from scipy.ndimage import gaussian_filter1d
+    from scipy.spatial.transform import Rotation
+    from params import F_MAX, TAU_MAX
+    from shuttle_model import THRUSTERS
+    where, turn, level = [], [], []
+    for c in THRUSTERS:
+        s = np.sign(c[1])
+        for d in np.array([(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1),
+                           (0, s, 0)], float):
+            exit_ = c + d * (.43 if d[1] == 0 else .37)
+            arm = np.cross(exit_, -d)
+            use = np.maximum(force @ -d / F_MAX, 0)
+            use += np.maximum(torque @ arm / (np.linalg.norm(arm) * TAU_MAX), 0)
+            side = np.array([0, 1.0, 0]) if d[1] == 0 else np.array([1.0, 0, 0])
+            z = Rotation.align_vectors([d], [[0, 0, 1]])[0].as_quat()
+            for e in (-.09, .09):
+                where.append(exit_ + e * side)
+                turn.append(np.roll(z, 1))
+                level.append(np.clip(gaussian_filter1d(1.6 * use, 1.5), 0, 1))
+    return np.array(where), np.array(turn), np.array(level).T
+
+
+def animate(fmt, i, s):
+    """All matrices of one shot, one row per frame."""
+    import quaternions as qt
+    from guidance import Station
+    n = round(s["bars"] * 4 * BEAT * FPS) + 1
+    v = np.arange(n) / FPS                      # video time
+    wobble = s.get("kind") == "wobble"
+    run = s.get("run", "camera")
+    if wobble:
+        station = Station(np.radians(1.0))
+        t = v + sum(x["bars"] for x in s["before"]) * 4 * BEAT
+        x = dict(q_station=np.array([station.attitude(a)[0] for a in t]))
+        trail = np.array([qt.rotate(station.attitude(a)[0], np.array([0, 0, 6.03]))
+                          for a in np.linspace(0, .4414, 240)])
+    else:
+        contact = float(np.load(BUILD / f"run_{run}.npz")["contact"])
+        t = (contact + v - s["contact"] * BEAT if "contact" in s
+             else s["at"] + v * s["speed"])
+        x, trail = sample(run, t), np.zeros((0, 3))
+    # camera
+    u = (np.linspace(0, 1, n))[:, None]
+    u = .6 * u + .4 * u * u * (3 - 2 * u)
+    eye = (1 - u) * np.array(s["eye"][0]) + u * np.array(s["eye"][1])
+    focus = (1 - u) * np.array(s["focus"][0]) + u * np.array(s["focus"][1])
+    far = np.linalg.norm(eye - focus, axis=1, keepdims=True)
+    shake = sum(np.sin(v[:, None] * w + np.array([0, 2.1, 4.2]) * k) / k for k, w in
+                ((1, 1.7), (2, 3.9), (3, 7.3))) * .0016
+    if "impact" in s:
+        dt = v - s["impact"] * BEAT
+        hit = np.where(dt >= 0, np.exp(-np.maximum(dt, 0) * 5), 0)[:, None]
+        shake = shake + .010 * hit * np.sin(v[:, None] * np.array([71, 83, 97]))
+    focus = focus + shake * far
+    up = np.tile([0, 0, 1.0], (n, 1))
+    if s["axes"] == "station":
+        ex = qt.rotate(x["q_station"], np.tile([1.0, 0, 0], (n, 1)))
+        a = np.arctan2(ex[:, 1], ex[:, 0]) / 2
+        turn = np.c_[np.cos(a), 0 * a, 0 * a, np.sin(a)]
+        eye, focus, up = (qt.rotate(turn, w) for w in (eye, focus, up))
+    elif s["axes"] == "tug":
+        eye, focus = (x["p"] + qt.rotate(x["q"], w) for w in (eye, focus))
+        up = qt.rotate(x["q"], up)
+    sun = np.array(s["sun"], float)
+    sun_q = look_at(sun[None] / np.linalg.norm(sun), np.zeros((1, 3)),
+                    np.array([[0, 0, 1.0]]))[0]
+    away = focus[n // 2] - eye[n // 2]           # rim light: behind the subject
+    away[2] = 0
+    away = away / np.linalg.norm(away) + np.array([0, 0, .55])
+    rim_q = look_at(away[None], np.zeros((1, 3)), np.array([[0, 0, 1.0]]))[0]
+    debris = np.zeros((0, 7))
+    if "debris" in s:                            # a cloud around the view line
+        rng = np.random.default_rng(i + 40)
+        m = s["debris"]
+        depth = rng.uniform(.10, .75, m)[:, None]
+        place = eye[n // 2] + depth * (focus[n // 2] - eye[n // 2])
+        place = place + rng.normal(size=(m, 3)) * depth * far.mean() * .30
+        speed = rng.normal(size=(m, 3)) * .012 * far.mean() * depth
+        size = rng.uniform(.25, 1, m)**2 * s.get("debris_size", 1.0)
+        debris = np.c_[place - speed * v[-1] / 2, speed, size]
+    zero = np.zeros((n, 3))
+    where, turn, level = plumes(x.get("force", zero), x.get("torque", zero))
+    file = BUILD / f"{fmt}_{i}.npz"
+    np.savez(file, models=str(BUILD / "models.npz"), size=SIZE[fmt],
+             station_q=smooth_sign(x["q_station"]), show_tug=not wobble,
+             tug_p=x.get("p", zero), tug_q=smooth_sign(x.get("q", x["q_station"])),
+             plume_p=where, plume_q=turn, plume_level=level,
+             arrows=np.array([s.get("arrows", False)]), trail=trail,
+             sun=sun, sun_q=sun_q, rim=s.get("rim", 1.6), rim_q=rim_q,
+             debris=debris, alarm=s.get("alarm", False), fill=.085, soft=s.get("dim", 1) < .5, lens=s["lens"], cam_p=eye,
+             cam_q=look_at(eye, focus, up), exposure=s.get("exposure", 0.25),
+             fstop=0.0, focus_distance=float(far.mean()))
+    if not wobble:
+        np.savez(BUILD / f"{fmt}_{i}_hud.npz", **{k: x[k] for k in (
+            "gap", "lateral", "angle", "spin", "docked")})
+    return file
+
+
+# --------------------------------------------------------------------- output
+def run_blender(file, out, *frames):
+    p = subprocess.run([blender(), "-b", "--factory-startup", "-P",
+                        str(HERE / "blender_scene.py"), "--", str(file), str(out),
+                        *map(str, frames)], capture_output=True, text=True,
+                       encoding="utf8", errors="replace")
+    if "Traceback" in p.stdout + p.stderr or p.returncode:
+        raise RuntimeError((p.stdout + p.stderr)[-3000:])
 
 
 def prepare(fmt):
-    from music import compose
     from storyboard import storyboard
+    todo = [n for n in ("camera", "nopredict")
+            if not (BUILD / f"run_{n}.npz").exists()]
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(lambda n: subprocess.run(
-            [sys.executable, __file__, "record", n], check=True),
-            ("camera", "nopredict")))
-    scenes = storyboard(fmt)
-    timeline(fmt, scenes)
-    (BUILD / f"{fmt}.json").write_text(json.dumps(scenes), encoding="utf8")
-    compose(sum(s["length"] for s in scenes), BUILD / f"{fmt}.wav")
-    print(fmt, "length", round(sum(s["length"] for s in scenes), 1), "s")
-    return scenes
+            [sys.executable, __file__, "record", n], check=True), todo))
+    export_models()
+    shots = storyboard(fmt)
+    chapter = 0
+    for i, s in enumerate(shots):
+        s["before"] = []
+        if s.get("kind") == "wobble" and i and shots[i-1].get("kind") == "wobble":
+            s["before"] = [x for x in shots[:i] if x.get("kind") == "wobble"]
+        animate(fmt, i, s)
+        s.pop("before")
+        chapter += "chapter" in s
+        s["chapter_number"] = chapter
+    (BUILD / f"{fmt}.json").write_text(json.dumps(shots), encoding="utf8")
+    return shots
 
 
-def main(fmt, preview=False):
-    scenes = prepare(fmt)
-    jobs = [[sys.executable, "-W", "ignore", __file__, "scene", fmt, str(i)]
-            for i in range(len(scenes))]
-    if preview:
-        jobs = [j + [x] for j in jobs for x in ("0.45", "0.9")]
-    with ThreadPoolExecutor(5) as pool:
-        list(pool.map(lambda j: subprocess.run(j, check=True), jobs))
-    if preview:
+def finish(fmt, i):
+    """Color grading and text on one rendered shot."""
+    subprocess.run([sys.executable, "-W", "ignore", str(HERE / "look.py"), fmt,
+                    str(i)], check=True)
+
+
+def main(fmt, *options):
+    music = options[options.index("--music") + 1] if "--music" in options else None
+    options = [o for o in options if o != music]
+    shots = prepare(fmt)
+    pick = [int(o) for o in options if o.isdigit()] or range(len(shots))
+    if "--stills" in options:
+        from look import still
+        def two(i):
+            n = round(shots[i]["bars"] * 4 * BEAT * FPS)
+            frames = [int(n * .4), int(n * .85)]
+            run_blender(BUILD / f"{fmt}_{i}.npz", BUILD / f"{fmt}_{i}", *frames)
+            for k in frames:
+                still(fmt, i, k)
+        with ThreadPoolExecutor(PARALLEL) as pool:
+            list(pool.map(two, pick))
         return
+
+    def one(i):
+        raw = BUILD / f"{fmt}_{i}_raw.mp4"
+        part = BUILD / f"{fmt}_{i}_part.mp4"
+        if "--keep" not in options or not raw.exists():
+            run_blender(BUILD / f"{fmt}_{i}.npz", part)
+            part.replace(raw)
+        finish(fmt, i)
+        print(f"{fmt}: shot {i + 1}/{len(shots)} ready", flush=True)
+    with ThreadPoolExecutor(PARALLEL) as pool:
+        list(pool.map(one, pick))
+    assemble(fmt, shots, music)
+
+
+def level_music(file, out, chain="[0:a]anull"):
+    """Bring a track to -15 LUFS (YouTube plays at -14) without clipping."""
+    def run(extra, *target):
+        return subprocess.run([ffmpeg(), "-y", "-hide_banner", "-i", str(file),
+                               "-filter_complex", chain + extra, *target],
+                              capture_output=True, text=True, errors="replace",
+                              check=True).stderr
+    level = run(",ebur128", "-f", "null", "-")
+    level = float(level.rsplit("I:", 1)[1].split("LUFS")[0])
+    run(f",volume={-15 - level}dB,alimiter=limit=0.84:level=0:release=120,"
+        "aresample=48000", "-ac", "2", str(out))
+
+
+def fit_music(file, fmt, total, out):
+    """Cut a music file on the cues of the storyboard, level it and fade it."""
+    from storyboard import MUSIC_CUES
+    cues = MUSIC_CUES[fmt]
+    cross, parts, names = 1.6, [], []
+    for k, (at, source) in enumerate(cues):
+        end = cues[k + 1][0] + cross if k + 1 < len(cues) else total
+        parts.append(f"[0:a]atrim={source}:{source + end - at},"
+                     f"asetpts=PTS-STARTPTS[p{k}]")
+        names.append(f"[p{k}]")
+    chain, last = ";".join(parts), names[0]
+    for k in range(1, len(names)):
+        chain += f";{last}{names[k]}acrossfade=d={cross}:c1=tri:c2=tri[x{k}]"
+        last = f"[x{k}]"
+    chain += (f";{last}aresample=48000,afade=t=in:d=0.8,"
+              f"afade=t=out:st={total - 4}:d=4")
+
+    level_music(file, out, chain)
+
+
+def assemble(fmt, shots, music=None):
+    wav, total = BUILD / f"{fmt}.wav", sum(s["bars"] for s in shots) * 4 * BEAT
+    if music:
+        fit_music(music, fmt, total, wav)
+    else:
+        from music import compose
+        raw = BUILD / f"{fmt}_raw.wav"
+        compose(shots, raw)
+        level_music(raw, wav)
     listing = BUILD / f"{fmt}.txt"
-    listing.write_text("".join(f"file '{fmt}_{i}.mp4'\n"
-                               for i in range(len(scenes))))
+    listing.write_text("".join(f"file '{fmt}_{i}_done.mp4'\n"
+                               for i in range(len(shots))))
     out = HERE / f"spinning_station_docking_{fmt}.mp4"
     subprocess.run([ffmpeg(), "-y", "-loglevel", "error", "-f", "concat",
-                    "-i", str(listing), "-i", str(BUILD / f"{fmt}.wav"),
-                    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                    "-movflags", "+faststart", "-shortest", str(out)],
-                   check=True)
+                    "-i", str(listing), "-i", str(wav),
+                    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac",
+                    "-b:a", "256k", "-movflags", "+faststart", "-shortest",
+                    str(out)], check=True)
     print("written", out)
 
 
 if __name__ == "__main__":
-    a = sys.argv[1:]
-    if a[0] == "record":
-        record(a[1])
-    elif a[0] == "scene":
-        render(a[1], int(a[2]), float(a[3]) if len(a) > 3 else None)
+    if sys.argv[1] == "record":
+        record(sys.argv[2])
     else:
-        main(a[0], "--preview" in a)
+        main(*sys.argv[1:])

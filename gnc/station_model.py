@@ -16,6 +16,18 @@ MATERIALS = {
     "red":    ("#e5383b", 0.05, 0.50, False),
     "window": ("#ffe3a3", 0.00, 0.40, True),
     "glow":   ("#59e3d0", 0.00, 0.40, True),
+    # used by the shuttle
+    "white":  ("#e4e6e6", 0.00, 0.60, False),
+    "graphite": ("#565d66", 0.25, 0.42, False),
+    "blue": ("#1a63ff", 0.10, 0.40, False),
+    "metal":  ("#8b9096", 0.80, 0.38, False),
+    "carbon": ("#1b1d20", 0.10, 0.60, False),
+    "foil":   ("#c99a45", 0.90, 0.30, False),
+    "silver": ("#c2c6ca", 0.90, 0.28, False),
+    "nozzle": ("#5a4a42", 0.85, 0.35, False),
+    "glass":  ("#0b1420", 0.30, 0.08, False),
+    "cells":  ("#15224d", 0.40, 0.22, False),
+    "lamp":   ("#fff4dc", 0.00, 0.40, True),
 }
 
 
